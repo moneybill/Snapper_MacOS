@@ -299,7 +299,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
 
     /// The image with the marks drawn in, at its full resolution.
-    func pngData() -> Data? {
+    func rendered() -> NSBitmapImageRep? {
         guard let cg = image.cgImage else { return nil }
         let space = cg.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
         guard let context = CGContext(data: nil, width: cg.width, height: cg.height, bitsPerComponent: 8,
@@ -314,7 +314,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         guard let result = context.makeImage() else { return nil }
         let rep = NSBitmapImageRep(cgImage: result)
         rep.size = image.size  // keeps the Retina resolution in the file
-        return rep.representation(using: .png, properties: [:])
+        return rep
     }
 }
 
@@ -403,6 +403,9 @@ final class ViewerController: NSWindowController, NSWindowDelegate, NSMenuItemVa
         window.setFrameOrigin(NSPoint(x: area.midX - window.frame.width / 2, y: area.midY - window.frame.height / 2))
         content.layoutSubtreeIfNeeded()
 
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Copy Image", action: #selector(copy(_:)), keyEquivalent: "").target = self
+        canvas.menu = menu
         canvas.onChange = { [weak self] in self?.drawingChanged() }
         window.makeFirstResponder(canvas)
         zoomToFit(nil)
@@ -528,6 +531,26 @@ final class ViewerController: NSWindowController, NSWindowDelegate, NSMenuItemVa
         zoomLabel.stringValue = "\(Int((scroll.magnification * 100).rounded()))%"
     }
 
+    // MARK: - Copying
+
+    /// Cmd+C comes here too, except while a text is being typed: then the text field takes it, for its own letters.
+    @objc func copy(_ sender: Any?) {
+        if !copyImage(to: .general) { NSSound.beep() }
+    }
+
+    /// Copies the image with its marks, as PNG and, for apps that don't take that, TIFF.
+    func copyImage(to pasteboard: NSPasteboard) -> Bool {
+        canvas.endTyping()
+        guard let image = canvas.rendered(), let png = image.representation(using: .png, properties: [:]) else {
+            return false
+        }
+        let item = NSPasteboardItem()
+        item.setData(png, forType: .png)
+        if let tiff = image.tiffRepresentation { item.setData(tiff, forType: .tiff) }
+        pasteboard.clearContents()
+        return pasteboard.writeObjects([item])
+    }
+
     // MARK: - Saving and closing
 
     @objc func saveDrawing(_ sender: Any?) { _ = save() }
@@ -535,7 +558,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate, NSMenuItemVa
     private func save() -> Bool {
         canvas.endTyping()
         do {
-            guard let data = canvas.pngData() else { throw CocoaError(.fileWriteUnknown) }
+            guard let data = canvas.rendered()?.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
             try data.write(to: editedFile, options: .atomic)
             savedMarks = canvas.marks
             drawingChanged()

@@ -17,9 +17,16 @@ extension NSWindow {
     }
 }
 
-/// One line drawn with the pen, in the image's own points.
+/// Something drawn on the image, in the image's own points. Marks never change once made: an edit puts a new one in the
+/// old one's place, which is what lets undo simply go back to the earlier list.
 @MainActor
-final class Stroke {
+protocol Mark: AnyObject {
+    func draw()
+}
+
+/// One line drawn with the pen.
+@MainActor
+final class Stroke: Mark {
     let color: NSColor
     let path = NSBezierPath()
 
@@ -38,19 +45,71 @@ final class Stroke {
     }
 }
 
-/// The image with the pen's strokes over it. With the pen off, dragging moves the image instead.
+/// One line of text. `origin` is its bottom left corner.
 @MainActor
-final class CanvasView: NSView {
+final class TextMark: Mark {
+    let text: String
+    let color: NSColor
+    let size: CGFloat
+    let origin: NSPoint
+
+    init(text: String, color: NSColor, size: CGFloat, origin: NSPoint) {
+        self.text = text
+        self.color = color
+        self.size = size
+        self.origin = origin
+    }
+
+    static func font(_ size: CGFloat) -> NSFont { .systemFont(ofSize: size, weight: .semibold) }
+
+    private var string: NSAttributedString {
+        NSAttributedString(string: text, attributes: [.font: Self.font(size), .foregroundColor: color])
+    }
+
+    var frame: NSRect { NSRect(origin: origin, size: string.size()) }
+    func draw() { string.draw(at: origin) }
+
+    func moved(by offset: NSSize) -> TextMark {
+        TextMark(text: text, color: color, size: size,
+                 origin: NSPoint(x: origin.x + offset.width, y: origin.y + offset.height))
+    }
+}
+
+enum Tool { case move, pen, text }
+
+/// The image with its marks over it. The pen draws. The text tool types where the user clicks, moves a text that is
+/// dragged and edits one that is clicked. With neither, dragging moves the image.
+@MainActor
+final class CanvasView: NSView, NSTextFieldDelegate {
     let image: NSBitmapImageRep
-    private(set) var strokes: [Stroke] = []
-    private var current: Stroke?
-    var penColor = NSColor.systemRed
-    var isPenOn = true { didSet { window?.invalidateCursorRects(for: self) } }
+    private(set) var marks: [Mark] = []
     var onChange: () -> Void = {}
+
+    var tool = Tool.pen {
+        didSet {
+            endTyping()
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+    var color = NSColor.systemRed { didSet { styleField() } }
+    var textSize: CGFloat = 24 { didSet { styleField() } }
+
+    /// Undo for the marks, and a separate one for the letters of a text while it's being typed.
+    private let marksUndo = UndoManager()
+    private let typingUndo = UndoManager()
+    override var undoManager: UndoManager? { field == nil ? marksUndo : typingUndo }
+
+    private var stroke: Stroke?
+    private var dragged: (mark: TextMark, start: NSPoint, offset: NSSize, hasMoved: Bool)?
+    private(set) var field: NSTextField?
+    private var edited: TextMark?  // the text that the field is a new version of
+
+    var hasTypedText: Bool { field.map { !typedText($0).isEmpty } ?? false }
 
     init(image: NSBitmapImageRep) {
         self.image = image
         super.init(frame: NSRect(origin: .zero, size: image.size))
+        clipsToBounds = true
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -59,25 +118,59 @@ final class CanvasView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         image.draw(in: bounds)
-        strokes.forEach { $0.draw() }
-        current?.draw()
+        for mark in marks where mark !== edited {
+            if let dragged, dragged.mark === mark { dragged.mark.moved(by: dragged.offset).draw() } else { mark.draw() }
+        }
+        stroke?.draw()
     }
 
     override func resetCursorRects() {
-        addCursorRect(visibleRect, cursor: isPenOn ? .crosshair : .openHand)
+        let cursor: NSCursor = switch tool {
+        case .move: .openHand
+        case .pen: .crosshair
+        case .text: .iBeam
+        }
+        addCursorRect(visibleRect, cursor: cursor)
     }
 
+    // MARK: - Mouse
+
     override func mouseDown(with event: NSEvent) {
-        guard isPenOn else { return }
-        current = Stroke(color: penColor, start: convert(event.locationInWindow, from: nil))
-        needsDisplay = true
+        let point = convert(event.locationInWindow, from: nil)
+        if field != nil {  // a click outside the text being typed only finishes it
+            endTyping()
+            return
+        }
+        switch tool {
+        case .move: break
+        case .pen:
+            stroke = Stroke(color: color, start: point)
+            needsDisplay = true
+        case .text:
+            let hit = marks.reversed().lazy.compactMap { $0 as? TextMark }.first { $0.frame.contains(point) }
+            if let hit {
+                dragged = (hit, point, .zero, false)
+            } else {
+                let height = TextMark(text: " ", color: color, size: textSize, origin: .zero).frame.height
+                startTyping("", at: NSPoint(x: point.x, y: point.y - height / 2))
+            }
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
-        if let current {
-            current.path.line(to: convert(event.locationInWindow, from: nil))
+        let point = convert(event.locationInWindow, from: nil)
+        if let stroke {
+            stroke.path.line(to: point)
             needsDisplay = true
-        } else if !isPenOn, let scroll = enclosingScrollView {
+        } else if var dragged {
+            dragged.offset = NSSize(width: point.x - dragged.start.x, height: point.y - dragged.start.y)
+            // A shaky click isn't a drag.
+            let distance = hypot(dragged.offset.width, dragged.offset.height) * (enclosingScrollView?.magnification ?? 1)
+            if distance > 3 { dragged.hasMoved = true }
+            guard dragged.hasMoved else { return }
+            self.dragged = dragged
+            needsDisplay = true
+        } else if tool == .move, let scroll = enclosingScrollView {
             let clip = scroll.contentView
             var origin = clip.bounds.origin
             origin.x -= event.deltaX / scroll.magnification
@@ -88,22 +181,124 @@ final class CanvasView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard let stroke = current else { return }
-        current = nil
-        setStrokes(strokes + [stroke])
+        if let stroke {
+            self.stroke = nil
+            setMarks(marks + [stroke])
+        } else if let dragged {
+            self.dragged = nil
+            if dragged.hasMoved {
+                replace(dragged.mark, with: dragged.mark.moved(by: dragged.offset))
+            } else {
+                edit(dragged.mark)
+            }
+        }
     }
 
-    private func setStrokes(_ new: [Stroke]) {
-        let old = strokes
-        undoManager?.registerUndo(withTarget: self) { canvas in
-            MainActor.assumeIsolated { canvas.setStrokes(old) }
-        }
-        strokes = new
+    // MARK: - Typing
+
+    /// Opens a text that's already on the image for editing.
+    private func edit(_ mark: TextMark) {
+        color = mark.color
+        textSize = mark.size
+        edited = mark
+        startTyping(mark.text, at: mark.origin)
+        onChange()
+        needsDisplay = true
+    }
+
+    private func startTyping(_ text: String, at origin: NSPoint) {
+        let field = NSTextField(string: text)
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.placeholderString = "Text"
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.delegate = self
+        field.setFrameOrigin(NSPoint(x: origin.x - Self.fieldInset, y: origin.y))
+        self.field = field
+        styleField()
+        addSubview(field)
+        window?.makeFirstResponder(field)
+        field.currentEditor()?.selectedRange = NSRange(location: (text as NSString).length, length: 0)
+    }
+
+    /// How far a text field sets its text in from its left edge.
+    private static let fieldInset: CGFloat = 2
+
+    private func typedText(_ field: NSTextField) -> String { field.currentEditor()?.string ?? field.stringValue }
+
+    private func styleField() {
+        guard let field else { return }
+        field.font = TextMark.font(textSize)
+        field.textColor = color
+        (field.currentEditor() as? NSTextView)?.insertionPointColor = color
+        let text = typedText(field)
+        let size = TextMark(text: text.isEmpty ? "Text" : text, color: color, size: textSize, origin: .zero).frame.size
+        field.setFrameSize(NSSize(width: size.width + textSize + 2 * Self.fieldInset, height: size.height))
+    }
+
+    /// Puts the typed text on the image, or with `keep` false drops the change. An edited text left empty is removed.
+    func endTyping(keep: Bool = true) {
+        guard let field else { return }
+        let text = typedText(field).trimmingCharacters(in: .whitespacesAndNewlines)
+        let old = edited
+        self.field = nil
+        edited = nil
+        field.delegate = nil
+        if field.currentEditor() != nil { window?.makeFirstResponder(self) }
+        let origin = NSPoint(x: field.frame.minX + Self.fieldInset, y: field.frame.minY)
+        field.removeFromSuperview()
+        typingUndo.removeAllActions()
+
+        let new = text.isEmpty ? nil : TextMark(text: text, color: color, size: textSize, origin: origin)
+        let isSame = old != nil && old?.text == text && old?.color == color && old?.size == textSize
+        if keep && !isSame && (old != nil || new != nil) { replace(old, with: new) }
         needsDisplay = true
         onChange()
     }
 
-    /// The image with the strokes drawn in, at its full resolution.
+    func controlTextDidChange(_ notification: Notification) {
+        styleField()
+        onChange()
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) { endTyping() }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        switch command {
+        case #selector(NSResponder.insertNewline): endTyping()
+        case #selector(NSResponder.cancelOperation): endTyping(keep: false)
+        default: return false
+        }
+        return true
+    }
+
+    // MARK: - Marks
+
+    /// Puts `new` where `old` was, or on top without an `old`. Without a `new`, `old` is removed.
+    private func replace(_ old: Mark?, with new: Mark?) {
+        var list = marks
+        if let index = list.firstIndex(where: { $0 === old }) {
+            list.remove(at: index)
+            if let new { list.insert(new, at: index) }
+        } else if let new {
+            list.append(new)
+        }
+        setMarks(list)
+    }
+
+    private func setMarks(_ new: [Mark]) {
+        let old = marks
+        marksUndo.registerUndo(withTarget: self) { canvas in
+            MainActor.assumeIsolated { canvas.setMarks(old) }
+        }
+        marks = new
+        needsDisplay = true
+        onChange()
+    }
+
+    /// The image with the marks drawn in, at its full resolution.
     func pngData() -> Data? {
         guard let cg = image.cgImage else { return nil }
         let space = cg.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
@@ -114,7 +309,7 @@ final class CanvasView: NSView {
         context.scaleBy(x: CGFloat(cg.width) / bounds.width, y: CGFloat(cg.height) / bounds.height)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        strokes.forEach { $0.draw() }
+        marks.forEach { $0.draw() }
         NSGraphicsContext.restoreGraphicsState()
         guard let result = context.makeImage() else { return nil }
         let rep = NSBitmapImageRep(cgImage: result)
@@ -134,7 +329,7 @@ final class CenteringClipView: NSClipView {
     }
 }
 
-/// A window that shows one capture, with a pen and zoom controls. Saving writes a copy beside the capture, named
+/// A window that shows one capture, with a pen, a text tool and zoom controls. Saving writes a copy beside the capture, named
 /// "… edited.png", so that the capture itself is never changed.
 @MainActor
 final class ViewerController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
@@ -144,12 +339,14 @@ final class ViewerController: NSWindowController, NSWindowDelegate, NSMenuItemVa
     var onClose: () -> Void = {}
 
     private let penButton = NSButton()
+    private let textButton = NSButton()
+    private let sizeMenu = NSPopUpButton()
     private let colorWell = NSColorWell(style: .minimal)
     private let zoomLabel = NSTextField(labelWithString: "100%")
     private let saveButton = NSButton()
-    private var savedStrokes: [Stroke] = []
+    private var savedMarks: [Mark] = []
 
-    var hasUnsavedDrawing: Bool { !canvas.strokes.elementsEqual(savedStrokes, by: ===) }
+    var hasUnsavedDrawing: Bool { canvas.hasTypedText || !canvas.marks.elementsEqual(savedMarks, by: { $0 === $1 }) }
 
     init?(file: URL) {
         guard let data = try? Data(contentsOf: file), let image = NSBitmapImageRep(data: data),
@@ -160,7 +357,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate, NSMenuItemVa
 
         let barHeight: CGFloat = 44
         let area = NSScreen.underMouse?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-        let size = NSSize(width: min(max(image.size.width + 40, 560), area.width * 0.8),
+        let size = NSSize(width: min(max(image.size.width + 40, 680), area.width * 0.8),
                           height: min(max(image.size.height + 40 + barHeight, 360), area.height * 0.8))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -169,7 +366,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate, NSMenuItemVa
         // Opens on the desktop in use, over a full-screen app too.
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.title = file.deletingPathExtension().lastPathComponent
-        window.contentMinSize = NSSize(width: 480, height: 240)
+        window.contentMinSize = NSSize(width: 640, height: 240)
         super.init(window: window)
         window.delegate = self
 
@@ -215,18 +412,21 @@ final class ViewerController: NSWindowController, NSWindowDelegate, NSMenuItemVa
     required init?(coder: NSCoder) { fatalError("not used") }
 
     private func makeBar() -> NSView {
-        penButton.setButtonType(.pushOnPushOff)
-        penButton.bezelStyle = .rounded
-        penButton.title = "Pen"
-        penButton.image = NSImage(systemSymbolName: "pencil.tip", accessibilityDescription: nil)
-        penButton.imagePosition = .imageLeading
+        setUp(penButton, "Pen", "pencil.tip", "Draw on the image.")
+        setUp(textButton, "Text", "textformat", "Click the image to type. Drag a text to move it, click it to edit it.")
         penButton.state = .on
-        penButton.toolTip = "Draw on the image. When off, drag to move the image."
-        penButton.target = self
-        penButton.action = #selector(togglePen)
 
-        colorWell.color = canvas.penColor
-        colorWell.toolTip = "Pen color"
+        for size in [12, 18, 24, 36, 48, 72, 96] {
+            sizeMenu.addItem(withTitle: "\(size) pt")
+            sizeMenu.lastItem?.tag = size
+        }
+        sizeMenu.selectItem(withTag: Int(canvas.textSize))
+        sizeMenu.toolTip = "Text size"
+        sizeMenu.target = self
+        sizeMenu.action = #selector(pickSize)
+
+        colorWell.color = canvas.color
+        colorWell.toolTip = "Pen and text color"
         colorWell.target = self
         colorWell.action = #selector(pickColor)
 
@@ -244,13 +444,26 @@ final class ViewerController: NSWindowController, NSWindowDelegate, NSMenuItemVa
         let bar = NSStackView()
         bar.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
         bar.addView(penButton, in: .leading)
+        bar.addView(textButton, in: .leading)
         bar.addView(colorWell, in: .leading)
+        bar.addView(sizeMenu, in: .leading)
         bar.addView(symbolButton("minus.magnifyingglass", "Zoom Out", #selector(zoomOut)), in: .center)
         bar.addView(zoomLabel, in: .center)
         bar.addView(symbolButton("plus.magnifyingglass", "Zoom In", #selector(zoomIn)), in: .center)
         bar.addView(fit, in: .center)
         bar.addView(saveButton, in: .trailing)
         return bar
+    }
+
+    private func setUp(_ button: NSButton, _ title: String, _ symbol: String, _ help: String) {
+        button.setButtonType(.pushOnPushOff)
+        button.bezelStyle = .rounded
+        button.title = title
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        button.imagePosition = .imageLeading
+        button.toolTip = help + " With Pen and Text both off, drag to move the image."
+        button.target = self
+        button.action = #selector(pickTool)
     }
 
     private func symbolButton(_ symbol: String, _ name: String, _ action: Selector) -> NSButton {
@@ -260,17 +473,35 @@ final class ViewerController: NSWindowController, NSWindowDelegate, NSMenuItemVa
         return button
     }
 
-    // MARK: - Pen
+    // MARK: - Pen and text
 
-    @objc private func togglePen() { canvas.isPenOn = penButton.state == .on }
-
-    @objc private func pickColor() {
-        canvas.penColor = colorWell.color
-        penButton.state = .on
-        canvas.isPenOn = true
+    /// Pen and Text turn each other off; turning off the one that's on leaves neither.
+    @objc private func pickTool(_ sender: NSButton) {
+        select(sender.state == .off ? .move : sender === penButton ? .pen : .text)
     }
 
+    func select(_ tool: Tool) {
+        penButton.state = tool == .pen ? .on : .off
+        textButton.state = tool == .text ? .on : .off
+        canvas.tool = tool
+    }
+
+    @objc private func pickColor() {
+        canvas.color = colorWell.color
+        if canvas.tool == .move { select(.pen) }
+    }
+
+    @objc private func pickSize() {
+        canvas.textSize = CGFloat(sizeMenu.selectedTag())
+        if canvas.tool != .text { select(.text) }
+    }
+
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { canvas.undoManager }
+
     private func drawingChanged() {
+        // Opening a text for editing picks its color and size.
+        if colorWell.color != canvas.color { colorWell.color = canvas.color }
+        sizeMenu.selectItem(withTag: Int(canvas.textSize))
         saveButton.isEnabled = hasUnsavedDrawing
         window?.isDocumentEdited = hasUnsavedDrawing
     }
@@ -302,10 +533,11 @@ final class ViewerController: NSWindowController, NSWindowDelegate, NSMenuItemVa
     @objc func saveDrawing(_ sender: Any?) { _ = save() }
 
     private func save() -> Bool {
+        canvas.endTyping()
         do {
             guard let data = canvas.pngData() else { throw CocoaError(.fileWriteUnknown) }
             try data.write(to: editedFile, options: .atomic)
-            savedStrokes = canvas.strokes
+            savedMarks = canvas.marks
             drawingChanged()
             return true
         } catch {

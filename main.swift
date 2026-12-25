@@ -1,8 +1,7 @@
 import AppKit
 import AVFoundation
-import ServiceManagement
 
-/// Snapper: a menu bar app that saves screenshots and screen recordings to ~/Documents/Snapper.
+/// Snapper: a menu bar app that saves screenshots and screen recordings to a folder, ~/Documents/Snapper at first.
 /// Screenshots are taken by macOS's own `screencapture` tool, so Capture Area has the system's crosshair
 /// (drag to select, Esc to cancel).
 @MainActor
@@ -14,8 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var recording: VideoRecording?
     private var isQuitting = false
 
-    private let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Snapper", isDirectory: true)
+    private var folder: URL { DataFolder.url }
+    private lazy var preferences = PreferencesController(openFolder: { [weak self] in self?.openFolder() })
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem.button?.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Snapper")
@@ -29,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu.addItem(.separator())
         add("Open Snapper Folder", #selector(openFolder), to: menu)
         menu.addItem(.separator())
-        add("Launch at Startup", #selector(toggleLaunchAtStartup), to: menu)
+        add("Preferences…", #selector(openPreferences), to: menu)
         add("Quit Snapper", #selector(quit), to: menu)
         statusItem.menu = menu
         NSApp.mainMenu = makeShortcutMenu()
@@ -38,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// Never seen, as Snapper has no menu bar of its own, but it gives the viewer its keyboard shortcuts.
     private func makeShortcutMenu() -> NSMenu {
         let items: [(String, Selector, String)] = [
+            ("Preferences…", #selector(openPreferences), ","),
             ("Save Copy", #selector(ViewerController.saveDrawing), "s"),
             ("Close", #selector(NSWindow.performClose), "w"),
             ("Undo", Selector(("undo:")), "z"),
@@ -83,15 +83,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(toggleLaunchAtStartup) {
-            // Read each time the menu opens, since it can also be changed in System Settings. A dash means that it's
-            // turned on here but not allowed there.
-            switch SMAppService.mainApp.status {
-            case .enabled: item.state = .on
-            case .requiresApproval: item.state = .mixed
-            default: item.state = .off
-            }
-        }
         let captures = [#selector(captureScreen), #selector(captureArea), #selector(recordScreen), #selector(recordArea)]
         return !(isCapturing && captures.contains { $0 == item.action })
     }
@@ -123,21 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    /// Adds Snapper to the user's login items, or takes it out.
-    @objc private func toggleLaunchAtStartup() {
-        let service = SMAppService.mainApp
-        do {
-            switch service.status {
-            case .enabled: try service.unregister()
-            case .requiresApproval: SMAppService.openSystemSettingsLoginItems()
-            default:
-                try service.register()
-                if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
-            }
-        } catch {
-            showError("Snapper couldn't change its startup setting.", error.localizedDescription)
-        }
-    }
+    @objc private func openPreferences() { preferences.window?.bringToFront() }
 
     @objc private func quit() {
         NSApp.terminate(nil)

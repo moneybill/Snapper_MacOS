@@ -5,6 +5,6 @@
          <BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="5A9E0000000000000000000A" BuildableName="Snapper.app" BlueprintName="Snapper" ReferencedContainer="container:Snapper.xcodeproj"/></BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
-   <LaunchAction buildConfiguration="Debug"><BuildableProductRunnable runnableDebuggingMode="0"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="5A9E0000000000000000000A" BuildableName="Snapper.app" BlueprintName="Snapper" ReferencedContainer="container:Snapper.xcodeproj"/></BuildableProductRunnable></LaunchAction>
+   <LaunchAction buildConfiguration="Debug"><BuildableProductRunnable runnableDebuggingMode="0"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="5A9E0000000000000000000A" BuildableName="Snapper.app" BlueprintName="Snapper" ReferencedContainer="container:Snapper.xcodeproj"/></BuildableProductRunnable><StoreKitConfigurationFileReference identifier="../../Snapper.storekit"/></LaunchAction>
    <ArchiveAction buildConfiguration="Release" revealArchiveInOrganizer="YES"/>
 </Scheme>

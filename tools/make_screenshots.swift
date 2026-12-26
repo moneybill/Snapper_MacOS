@@ -1,4 +1,4 @@
-// Draws the App Store screenshots into store/screenshots, 2880 x 1800 each. The editor, the stop bar, the countdown, the
+// Draws the App Store screenshots into store/screenshots, and the in-app purchase's into store, 2880 x 1800 each. The editor, the stop bar, the countdown, the
 // selection and Preferences are Snapper's own views; the desktop, the page being captured and the menu are drawn here.
 // Run tools/make_screenshots.sh.
 import AppKit
@@ -187,7 +187,8 @@ func drawMenu() {
 // MARK: - The screenshots
 
 @MainActor
-func save(_ name: String, _ title: String, _ subtitle: String, _ draw: () -> Void) {
+func save(_ name: String, _ title: String, _ subtitle: String, in folder: String = "store/screenshots",
+          _ draw: () -> Void) {
     let image = render(canvas) {
         NSGradient(starting: color(0x0B3C5D), ending: color(0x1C86A8))!.draw(in: NSRect(origin: .zero, size: canvas), angle: 90)
         text(title, NSPoint(x: canvas.width / 2, y: 800), 50, .bold, .white, centered: true)
@@ -198,7 +199,7 @@ func save(_ name: String, _ title: String, _ subtitle: String, _ draw: () -> Voi
     let flat = CGContext(data: nil, width: image.pixelsWide, height: image.pixelsHigh, bitsPerComponent: 8, bytesPerRow: 0,
                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
     flat.draw(image.cgImage!, in: CGRect(x: 0, y: 0, width: image.pixelsWide, height: image.pixelsHigh))
-    let file = URL(fileURLWithPath: "store/screenshots/\(name).png")
+    let file = URL(fileURLWithPath: "\(folder)/\(name).png")
     try! NSBitmapImageRep(cgImage: flat.makeImage()!).representation(using: .png, properties: [:])!.write(to: file)
 }
 
@@ -329,6 +330,17 @@ struct Screenshots {
         save("5-preferences", "Your captures, your folder", "Ordinary PNG and MP4 files, kept where you choose") {
             let width: CGFloat = 1060, height = width * dialog.size.height / dialog.size.width
             place(dialog, in: NSRect(x: (canvas.width - width) / 2, y: (720 - height) / 2, width: width, height: height), radius: 22)
+        }
+
+        // For App Review only, to show where the in-app purchase is. The price is an example of what the App Store gives.
+        preferences.tabs.selectedTabViewItemIndex = 1
+        preferences.window!.bringToFront()
+        settle(2)  // it looks for the App Store, which this program can't sell from
+        (preferences.tabs.tabViewItems[1].viewController as! DonatePage).show(.ready, price: "$2.99")
+        let donate = windowPicture(preferences.window!)
+        save("in-app-purchase", "Buy us a Coffee", "Preferences > Donate", in: "store") {
+            let width: CGFloat = 1060, height = width * donate.size.height / donate.size.width
+            place(donate, in: NSRect(x: (canvas.width - width) / 2, y: (720 - height) / 2, width: width, height: height), radius: 22)
         }
         exit(0)
     }

@@ -15,7 +15,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macosx15.0" \
-    tools/make_screenshots.swift Snapper/Viewer.swift Snapper/Video.swift Snapper/Preferences.swift -o "$app/Contents/MacOS/Screenshots"
+    tools/make_screenshots.swift Snapper/Viewer.swift Snapper/Video.swift Snapper/Preferences.swift Snapper/Tips.swift -o "$app/Contents/MacOS/Screenshots"
 codesign --force --sign - "$app" 2>/dev/null
 log=$(mktemp)
 open -W -n --stdout "$log" --stderr "$log" "$app" --args "$PWD"

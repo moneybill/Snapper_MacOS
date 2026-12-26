@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private lazy var preferences = PreferencesController(openFolder: { [weak self] in self?.openFolder() })
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        TipJar.finishLateTips()
         statusItem.button?.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Snapper")
 
         let menu = NSMenu()

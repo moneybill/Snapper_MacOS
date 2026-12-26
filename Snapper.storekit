@@ -1,0 +1,30 @@
+{
+  "identifier": "7C0FFEE1",
+  "nonRenewingSubscriptions": [],
+  "products": [
+    {
+      "displayPrice": "2.99",
+      "familyShareable": false,
+      "internalID": "7C0FFEE2",
+      "localizations": [
+        {
+          "description": "A tip to say thanks. It unlocks nothing.",
+          "displayName": "Buy us a Coffee",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "com.raineystreetsoftware.snapper.coffee",
+      "referenceName": "Coffee tip",
+      "type": "Consumable"
+    }
+  ],
+  "settings": {
+    "_locale": "en_US",
+    "_storefront": "USA"
+  },
+  "subscriptionGroups": [],
+  "version": {
+    "major": 3,
+    "minor": 0
+  }
+}

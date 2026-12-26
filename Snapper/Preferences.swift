@@ -1,5 +1,6 @@
 import AppKit
 import ServiceManagement
+import StoreKit
 
 /// The folder that captures are saved to: Documents/Snapper, unless the user picks another. The App Store's sandbox only
 /// lets Snapper into folders that the user has picked, so even that one takes a click the first time, and a bookmark is what keeps that permission from one launch to the next.
@@ -92,6 +93,7 @@ final class PreferencesController: NSWindowController {
     init(openFolder: @escaping () -> Void) {
         tabs.tabStyle = .toolbar
         for (title, symbol, page) in [("General", "gearshape", GeneralPage(openFolder: openFolder)),
+                                      ("Donate", "cup.and.saucer", DonatePage()),
                                       ("Credits", "info.circle", CreditsPage())] as [(String, String, NSViewController)] {
             page.title = title  // the window's title while the section shows
             let item = NSTabViewItem(viewController: page)
@@ -275,6 +277,86 @@ final class GeneralPage: NSViewController {
         alert.messageText = title
         alert.informativeText = detail
         alert.beginSheetModal(for: window)
+    }
+}
+
+// MARK: - Donate
+
+@MainActor
+final class DonatePage: NSViewController {
+    enum State { case loading, ready, buying, thanks, pending, unavailable }
+
+    let button = NSButton()
+    let note = NSTextField(labelWithString: " ")
+    private var product: Product?
+
+    override func loadView() {
+        let message = NSTextField(wrappingLabelWithString: "Snapper: Screen Capture is completely free to use. If you find "
+            + "it useful and wish to buy us a coffee, please think about donating. Thanks!")
+        message.alignment = .center
+        message.isSelectable = false
+        message.preferredMaxLayoutWidth = 420
+        message.widthAnchor.constraint(equalToConstant: 420).isActive = true
+
+        button.image = NSImage(systemSymbolName: "cup.and.saucer.fill", accessibilityDescription: nil)
+        button.imagePosition = .imageLeading
+        button.bezelStyle = .rounded
+        button.controlSize = .large
+        button.target = self
+        button.action = #selector(donate)
+        note.textColor = .secondaryLabelColor
+
+        let stack = NSStackView(views: [message, button, note])
+        stack.orientation = .vertical
+        stack.spacing = 12
+        stack.setCustomSpacing(18, after: message)
+        view = makePage(stack)
+        show(.loading, price: nil)
+    }
+
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        Task { await load() }
+    }
+
+    func load() async {
+        guard product == nil else { return }
+        product = await TipJar.coffee()
+        show(product == nil ? .unavailable : .ready, price: product?.displayPrice)
+    }
+
+    /// The price is Apple's, in the customer's own currency.
+    func show(_ state: State, price: String?) {
+        button.title = "Buy us a Coffee" + (price.map { " · \($0)" } ?? "")
+        button.isEnabled = [.ready, .thanks, .pending].contains(state)
+        note.stringValue = switch state {
+        case .loading, .ready, .buying: " "  // keeps its line, so that nothing moves
+        case .thanks: "Thank you for the coffee!"
+        case .pending: "Thank you! Your donation is waiting for approval."
+        case .unavailable: "Donations aren't available right now. Please try again later."
+        }
+    }
+
+    @objc private func donate() { Task { await buy() } }
+
+    func buy() async {
+        guard let product else { return }
+        show(.buying, price: product.displayPrice)
+        do {
+            let state: State = switch try await TipJar.buy(product) {
+            case .thanks: .thanks
+            case .pending: .pending
+            case .cancelled: .ready
+            }
+            show(state, price: product.displayPrice)
+        } catch {
+            show(.ready, price: product.displayPrice)
+            guard let window = view.window else { return }
+            let alert = NSAlert()
+            alert.messageText = "The donation didn't go through."
+            alert.informativeText = error.localizedDescription
+            await alert.beginSheetModal(for: window)
+        }
     }
 }
 

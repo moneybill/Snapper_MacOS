@@ -27,11 +27,15 @@ Snapper keeps your choice of folder on your Mac, so that it can save there next 
 
 ## What Snapper doesn't do
 
-Snapper has no accounts, ads, analytics or tracking, and it makes no internet connections.
+Snapper has no accounts, ads, analytics or tracking, and it never sends your captures anywhere. It contacts only Apple's App Store, for the optional donation below.
+
+## Donations
+
+Snapper is free. If you choose to donate, it's an in-app purchase that Apple handles, and your payment details go only to Apple. We see that a donation was made, but not who made it.
 
 ## Apple
 
-You buy and download Snapper from Apple's App Store, and Apple's privacy policy covers that. If you've chosen to share crash and usage data with app developers in your Mac's settings, Apple may pass us reports about Snapper. They don't include your captures.
+You download Snapper from Apple's App Store, and Apple's privacy policy covers that. If you've chosen to share crash and usage data with app developers in your Mac's settings, Apple may pass us reports about Snapper. They don't include your captures.
 
 ## If you write to us
 

@@ -7,6 +7,7 @@
 	objects = {
 		5A9E00000000000000000001 /* Snapper.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Snapper.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5A9E00000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		5A9E00000000000000000012 /* Snapper.storekit */ = {isa = PBXFileReference; lastKnownFileType = text; path = Snapper.storekit; sourceTree = "<group>"; };
 		5A9E00000000000000000003 /* Snapper.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Snapper.entitlements; sourceTree = "<group>"; };
 		5A9E00000000000000000004 /* Snapper */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Snapper; sourceTree = "<group>"; };
 		5A9E00000000000000000005 = {
@@ -15,6 +16,7 @@
 				5A9E00000000000000000004 /* Snapper */,
 				5A9E00000000000000000002 /* Info.plist */,
 				5A9E00000000000000000003 /* Snapper.entitlements */,
+				5A9E00000000000000000012 /* Snapper.storekit */,
 				5A9E00000000000000000006 /* Products */,
 			);
 			sourceTree = "<group>";

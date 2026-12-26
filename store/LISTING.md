@@ -42,6 +42,8 @@ VIDEO
 
 YOURS
 • Captures are ordinary PNG and MP4 files, in a folder you choose
+• Completely free, with every feature included
+• If you like it, you can leave an optional tip. It unlocks nothing
 • No account, no ads and no tracking: your captures stay on your Mac
 • Snapper can launch at startup, so it's there when you need it
 
@@ -68,7 +70,32 @@ screenshot,recorder,record,annotate,snip,grab,area,draw,text,editor,mp4,png,menu
 | App Privacy | Data Not Collected |
 | Age rating | None of the listed content: 4+ |
 | Encryption | None beyond what's exempt (already declared in `Info.plist`) |
-| Price | To be decided |
+| Price | Free |
+
+## In-app purchase
+
+Create this under the app's In-App Purchases, and submit it together with the first version. It needs the Paid Apps
+agreement, though the app is free.
+
+| Field | Value |
+|---|---|
+| Type | Consumable |
+| Reference name | Coffee tip |
+| Product ID | `com.raineystreetsoftware.snapper.coffee` (it must match `Tips.swift`, and can't be changed or reused) |
+| Price | $2.99 |
+| Review picture | `in-app-purchase.png` |
+
+Display name (30):
+
+```
+Buy us a Coffee
+```
+
+Description (45):
+
+```
+A tip to say thanks. It unlocks nothing.
+```
 
 ## Review notes (4000)
 
@@ -81,5 +108,5 @@ To try it:
 3. The capture opens in the editor. Use Pen and Text to mark it up, and Save Copy to save the result.
 4. Choose Video Capture Area and drag out a rectangle. After a three-second countdown it records until you press Stop on the bar, and the video then opens.
 
-Screen recording is used only to make the captures the user asks for. They are saved only in the folder the user chose. The app makes no network connections and collects no data. Launch at Startup is off unless the user turns it on in Preferences.
+Screen recording is used only to make the captures the user asks for. They are saved only in the folder the user chose. The app collects no data, and contacts nothing but the App Store, for the tip below. The app is free with every feature included. Preferences > Donate has one optional in-app purchase, "Buy us a Coffee", a consumable tip to the developer. It unlocks nothing, and it is not a charitable donation. Launch at Startup is off unless the user turns it on in Preferences.
 ```

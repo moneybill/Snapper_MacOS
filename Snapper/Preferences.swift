@@ -364,6 +364,9 @@ final class DonatePage: NSViewController {
 
 @MainActor
 final class CreditsPage: NSViewController {
+    static let privacyPolicy = URL(string: "https://www.raineystreetsoftware.com/snapper/snapper-privacy-policy")!
+    let privacyButton = NSButton()
+
     override func loadView() {
         let image = NSImageView(image: NSApp.applicationIconImage)
         image.widthAnchor.constraint(equalToConstant: 72).isActive = true
@@ -372,9 +375,18 @@ final class CreditsPage: NSViewController {
         name.font = .systemFont(ofSize: 18, weight: .semibold)
         let copyright = NSTextField(labelWithString: "Copyright © 2027 Rainey Street Software")
         copyright.isSelectable = true
-        let stack = NSStackView(views: [image, name, copyright])
+        privacyButton.title = "Privacy Policy"
+        privacyButton.bezelStyle = .rounded
+        privacyButton.toolTip = Self.privacyPolicy.absoluteString
+        privacyButton.target = self
+        privacyButton.action = #selector(openPrivacyPolicy)
+        let stack = NSStackView(views: [image, name, copyright, privacyButton])
         stack.orientation = .vertical
-        stack.spacing = 8
+        stack.spacing = 6
+        stack.setCustomSpacing(12, after: copyright)
         view = makePage(stack)
     }
+
+    /// Opens the page in the user's browser.
+    @objc private func openPrivacyPolicy() { NSWorkspace.shared.open(Self.privacyPolicy) }
 }

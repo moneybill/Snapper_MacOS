@@ -1,9 +1,7 @@
 import AppKit
 import AVFoundation
 
-/// Snapper: a menu bar app that saves screenshots and screen recordings to a folder, ~/Documents/Snapper at first.
-/// Screenshots are taken by macOS's own `screencapture` tool, so Capture Area has the system's crosshair
-/// (drag to select, Esc to cancel).
+/// Snapper: a menu bar app that saves screenshots and screen recordings to a folder the user chooses.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -13,7 +11,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var recording: VideoRecording?
     private var isQuitting = false
 
-    private var folder: URL { DataFolder.url }
     private lazy var preferences = PreferencesController(openFolder: { [weak self] in self?.openFolder() })
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -91,27 +88,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     /// Captures the whole of the display the pointer is on.
     @objc private func captureScreen() {
-        guard let point = CGEvent(source: nil)?.location else { return }
-        var display = CGMainDisplayID()
-        var count: UInt32 = 0
-        CGGetDisplaysWithPoint(point, 1, &display, &count)
-        let r = CGDisplayBounds(count > 0 ? display : CGMainDisplayID())
-        let rect = [r.minX, r.minY, r.width, r.height].map { String(Int($0)) }.joined(separator: ",")
-        capture(["-R\(rect)"], cancellable: false)
+        guard let screen = NSScreen.underMouse, isReadyToCapture() else { return }
+        isCapturing = true
+        Task {
+            // Give the menu time to fade, so that it isn't in the picture.
+            try? await Task.sleep(for: .milliseconds(300))
+            await capture(ScreenArea(screen: screen, rect: screen.frame))
+            isCapturing = false
+        }
     }
 
     /// Lets the user drag out a rectangle and captures that.
     @objc private func captureArea() {
-        capture(["-i", "-s"], cancellable: true)
+        guard isReadyToCapture() else { return }
+        isCapturing = true
+        Task {
+            if let area = await AreaSelector().select() {
+                // Time for the dimming to go.
+                try? await Task.sleep(for: .milliseconds(150))
+                await capture(area)
+            }
+            isCapturing = false
+        }
     }
 
     @objc private func openFolder() {
-        do {
-            try makeFolder()
-            NSWorkspace.shared.open(folder)
-        } catch {
-            showError("Snapper couldn't open its folder.", error.localizedDescription)
-        }
+        guard let folder = DataFolder.url ?? DataFolder.askForFirst() else { return }
+        NSWorkspace.shared.open(folder)
     }
 
     @objc private func openPreferences() { preferences.window?.bringToFront() }
@@ -122,7 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // MARK: - Capturing
 
-    /// Whether a capture can start: none is under way, macOS allows it and the folder is there.
+    /// Whether a capture can start: none is under way, macOS allows it and there is a folder to save to.
     private func isReadyToCapture() -> Bool {
         guard !isCapturing else { return false }
         guard CGPreflightScreenCaptureAccess() else {
@@ -130,56 +133,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             if !CGRequestScreenCaptureAccess() { showPermissionHelp() }
             return false
         }
+        return DataFolder.url != nil || DataFolder.askForFirst() != nil
+    }
+
+    private func capture(_ area: ScreenArea) async {
         do {
-            try makeFolder()
+            let file = try newFileURL("png")
+            try await takeScreenshot(of: area).write(to: file)
+            showViewer(for: file)
         } catch {
-            showError("Snapper couldn't create its folder.", error.localizedDescription)
-            return false
+            showError("Snapper couldn't save the capture.", error.localizedDescription)
         }
-        return true
-    }
-
-    private func capture(_ arguments: [String], cancellable: Bool) {
-        guard isReadyToCapture() else { return }
-        isCapturing = true
-        let file = newFileURL("png")
-        Task {
-            defer { isCapturing = false }
-            // Give the menu time to fade, so that it isn't in the picture.
-            try? await Task.sleep(for: .milliseconds(300))
-            do {
-                let message = try await runScreencapture(arguments + ["-t", "png", file.path])
-                if FileManager.default.fileExists(atPath: file.path) {
-                    showViewer(for: file)
-                    return
-                }
-                // No file and no message from an area capture means that the user pressed Esc.
-                if cancellable && message.isEmpty { return }
-                showError("Snapper couldn't save the capture.", message)
-            } catch {
-                showError("Snapper couldn't start the capture.", error.localizedDescription)
-            }
-        }
-    }
-
-    /// Runs `screencapture` to its end and returns what it wrote to its error output.
-    private func runScreencapture(_ arguments: [String]) async throws -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        process.arguments = arguments
-        let errors = Pipe()
-        process.standardError = errors
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
-            process.terminationHandler = { _ in done.resume() }
-            do {
-                try process.run()
-            } catch {
-                process.terminationHandler = nil
-                done.resume(throwing: error)
-            }
-        }
-        let data = errors.fileHandleForReading.readDataToEndOfFile()
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: - Recording
@@ -189,7 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard let screen = NSScreen.underMouse, isReadyToCapture() else { return }
         isCapturing = true
         Task {
-            await record(screen: screen, area: nil)
+            await record(ScreenArea(screen: screen, rect: screen.frame), isWholeScreen: true)
             isCapturing = false
         }
     }
@@ -199,25 +163,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard isReadyToCapture() else { return }
         isCapturing = true
         Task {
-            if let picked = await AreaSelector().select() { await record(screen: picked.screen, area: picked.rect) }
+            if let picked = await AreaSelector().select() { await record(picked, isWholeScreen: false) }
             isCapturing = false
         }
     }
 
-    private func record(screen: NSScreen, area: NSRect?) async {
-        let file = newFileURL("mp4")
-        let recording = VideoRecording(screen: screen, area: area, file: file)
-        self.recording = recording
+    private func record(_ area: ScreenArea, isWholeScreen: Bool) async {
         var failure: Error?
-        var isSaved = false
-        do { isSaved = try await recording.run() } catch { failure = error }
-        self.recording = nil
+        var saved: URL?
+        do {
+            let file = try newFileURL("mp4")
+            let recording = VideoRecording(area: area, isWholeScreen: isWholeScreen, file: file)
+            self.recording = recording
+            if try await recording.run() { saved = file }
+        } catch {
+            failure = error
+        }
+        recording = nil
 
         if let failure { showError("Snapper couldn't record the video.", failure.localizedDescription) }
         if isQuitting {
             NSApp.reply(toApplicationShouldTerminate: true)
-        } else if isSaved {
-            await showPlayer(for: file)
+        } else if let saved {
+            await showPlayer(for: saved)
         }
     }
 
@@ -235,12 +203,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // MARK: - Files
 
-    private func makeFolder() throws {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    }
-
     /// A name from the date and time, numbered if there's already a capture from the same second.
-    private func newFileURL(_ type: String) -> URL {
+    private func newFileURL(_ type: String) throws -> URL {
+        guard let folder = DataFolder.url else { throw CocoaError(.fileNoSuchFile) }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"

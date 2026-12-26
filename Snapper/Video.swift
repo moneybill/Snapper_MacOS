@@ -22,6 +22,48 @@ final class OverlayPanel: NSPanel {
     }
 }
 
+// MARK: - Taking a picture
+
+/// What to capture of a screen and how, with the windows in `excluded` left out.
+@MainActor
+private func captureSetup(_ area: ScreenArea, excluding excluded: [NSWindow] = [],
+                          maxSize: NSSize? = nil) async throws -> (SCContentFilter, SCStreamConfiguration) {
+    let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    let screen = area.screen
+    let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+    guard let display = content.displays.first(where: { $0.displayID == id }) else {
+        throw CocoaError(.featureUnsupported)
+    }
+    let numbers = excluded.map { CGWindowID($0.windowNumber) }
+    let filter = SCContentFilter(display: display,
+                                 excludingWindows: content.windows.filter { numbers.contains($0.windowID) })
+
+    let config = SCStreamConfiguration()
+    let rect = area.rect
+    // From the screen's top left corner, where AppKit counts from the bottom left.
+    config.sourceRect = CGRect(x: rect.minX - screen.frame.minX, y: screen.frame.maxY - rect.maxY,
+                               width: rect.width, height: rect.height)
+    var scale = CGFloat(filter.pointPixelScale)
+    if let maxSize { scale = min(scale, maxSize.width / rect.width, maxSize.height / rect.height) }
+    config.width = Int(rect.width * scale)
+    config.height = Int(rect.height * scale)
+    config.scalesToFit = true
+    config.captureResolution = .best
+    return (filter, config)
+}
+
+/// A PNG of the area, at the screen's full resolution and without the pointer.
+@MainActor
+func takeScreenshot(of area: ScreenArea) async throws -> Data {
+    let (filter, config) = try await captureSetup(area)
+    config.showsCursor = false
+    let image = NSBitmapImageRep(cgImage: try await SCScreenshotManager.captureImage(contentFilter: filter,
+                                                                                     configuration: config))
+    image.size = area.rect.size  // marks a Retina picture as one
+    guard let data = image.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+    return data
+}
+
 // MARK: - Choosing an area
 
 /// A rectangle, in global coordinates, on one screen.
@@ -159,8 +201,7 @@ final class VideoRecording: NSObject {
     private let countdown: OverlayPanel
     private let border: OverlayPanel?
 
-    private let screen: NSScreen
-    private let area: NSRect
+    private let area: ScreenArea
     private let file: URL
     private var phase = Phase.countdown
     private var stopRequested = false
@@ -169,23 +210,21 @@ final class VideoRecording: NSObject {
     private var outcome: Result<Void, Error>?
     private var waiting: CheckedContinuation<Void, Error>?
 
-    /// Records `area` (in global coordinates) of `screen`, or the whole screen without one.
-    init(screen: NSScreen, area: NSRect?, file: URL) {
-        self.screen = screen
-        self.area = area ?? screen.frame
+    init(area: ScreenArea, isWholeScreen: Bool, file: URL) {
+        self.area = area
         self.file = file
 
-        let around = self.area
+        let around = area.rect
         countdown = OverlayPanel(frame: NSRect(x: around.midX - 70, y: around.midY - 70, width: 140, height: 140),
                                  view: countdownView)
         countdown.ignoresMouseEvents = true
-        border = area.map { OverlayPanel(frame: $0.insetBy(dx: -2, dy: -2), view: BorderView()) }
+        border = isWholeScreen ? nil : OverlayPanel(frame: around.insetBy(dx: -2, dy: -2), view: BorderView())
         border?.ignoresMouseEvents = true
 
         let size = NSSize(width: 230, height: 44)
-        let visible = screen.visibleFrame
+        let visible = area.screen.visibleFrame
         var origin = NSPoint(x: around.midX - size.width / 2, y: visible.minY + 24)
-        if area != nil {
+        if !isWholeScreen {
             if around.minY - size.height - 12 >= visible.minY {
                 origin.y = around.minY - size.height - 12
             } else if around.maxY + 12 + size.height <= visible.maxY {
@@ -299,25 +338,11 @@ final class VideoRecording: NSObject {
     }
 
     private func makeStream() async throws -> SCStream {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
-        guard let display = content.displays.first(where: { $0.displayID == id }) else {
-            throw CocoaError(.featureUnsupported)
-        }
-        let own = [bar, countdown, border].compactMap { $0.map { CGWindowID($0.windowNumber) } }
-        let filter = SCContentFilter(display: display,
-                                     excludingWindows: content.windows.filter { own.contains($0.windowID) })
-
-        let config = SCStreamConfiguration()
-        // From the screen's top left corner, where AppKit counts from the bottom left.
-        config.sourceRect = CGRect(x: area.minX - screen.frame.minX, y: screen.frame.maxY - area.maxY,
-                                   width: area.width, height: area.height)
         // H.264, which plays everywhere, goes no larger than about 4096 x 2304, so bigger screens are scaled down.
-        let pixels = CGFloat(filter.pointPixelScale)
-        let scale = min(pixels, 4096 / area.width, 2304 / area.height)
-        config.width = Int(area.width * scale / 2) * 2  // H.264 needs even sizes
-        config.height = Int(area.height * scale / 2) * 2
-        config.scalesToFit = true
+        let (filter, config) = try await captureSetup(area, excluding: [bar, countdown, border].compactMap { $0 },
+                                                      maxSize: NSSize(width: 4096, height: 2304))
+        config.width = config.width / 2 * 2  // it needs even sizes
+        config.height = config.height / 2 * 2
         config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         config.showsCursor = true
 

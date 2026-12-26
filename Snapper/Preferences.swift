@@ -1,24 +1,82 @@
 import AppKit
 import ServiceManagement
 
-/// Where captures are saved: ~/Documents/Snapper, unless the user has chosen another folder.
+/// The folder that captures are saved to. The App Store's sandbox only lets Snapper into folders that the user has
+/// picked, and a bookmark is what keeps that permission from one launch to the next.
 @MainActor
 enum DataFolder {
     static var defaults = UserDefaults.standard
-    private static let key = "dataFolder"
+    private static let key = "dataFolderBookmark"
+    private static var opened: URL?
 
-    static let standard = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Snapper", isDirectory: true)
-
-    static var url: URL {
-        get { defaults.string(forKey: key).map { URL(fileURLWithPath: $0, isDirectory: true) } ?? standard }
-        set {
-            if newValue.standardizedFileURL.path == standard.standardizedFileURL.path {
-                defaults.removeObject(forKey: key)
-            } else {
-                defaults.set(newValue.path, forKey: key)
-            }
+    /// Nil until the user has chosen one, or if it's gone.
+    static var url: URL? {
+        if let opened, isUsable(opened) { return opened }
+        opened = nil
+        var isStale = false
+        guard let bookmark = defaults.data(forKey: key),
+              let folder = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope,
+                                    bookmarkDataIsStale: &isStale),
+              folder.startAccessingSecurityScopedResource() else { return nil }
+        guard isUsable(folder) else {
+            folder.stopAccessingSecurityScopedResource()
+            return nil
         }
+        opened = folder
+        if isStale { try? use(folder) }
+        return folder
+    }
+
+    /// Bookmarks follow a folder that's moved, into the Trash too.
+    private static func isUsable(_ folder: URL) -> Bool {
+        !folder.pathComponents.contains(".Trash") && FileManager.default.isWritableFile(atPath: folder.path)
+    }
+
+    static func use(_ folder: URL) throws {
+        guard isUsable(folder) else { throw CocoaError(.fileWriteNoPermission) }
+        defaults.set(try folder.bookmarkData(options: .withSecurityScope), forKey: key)
+        opened = folder
+    }
+
+    /// The user's own Documents folder. In the sandbox, FileManager gives one that's private to Snapper.
+    static var documents: URL {
+        let home = getpwuid(getuid()).map { String(cString: $0.pointee.pw_dir) } ?? NSHomeDirectory()
+        return URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent("Documents", isDirectory: true)
+    }
+
+    static func makePanel() -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        return panel
+    }
+
+    /// Asks where to make the Snapper folder. Nil if the user cancels.
+    static func askForFirst() -> URL? {
+        let panel = makePanel()
+        panel.directoryURL = documents
+        panel.prompt = "Save Here"
+        panel.message = "Where should Snapper keep your captures? It makes a folder named Snapper in the one you choose."
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let place = panel.url else { return nil }
+        do {
+            return try makeFolder(in: place)
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.messageText = "Snapper couldn't use that folder."
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+            return nil
+        }
+    }
+
+    static func makeFolder(in place: URL) throws -> URL {
+        let folder = place.lastPathComponent == "Snapper"
+            ? place : place.appendingPathComponent("Snapper", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try use(folder)
+        return folder
     }
 }
 
@@ -122,6 +180,7 @@ final class GeneralPage: NSViewController {
     override func viewWillAppear() {
         super.viewWillAppear()
         showStartup()
+        showFolder()
     }
 
     // MARK: Startup
@@ -156,29 +215,24 @@ final class GeneralPage: NSViewController {
     private func showFolder() {
         let folder = DataFolder.url
         let menu = NSMenu()
-        let current = menu.addItem(withTitle: folder.path, action: nil, keyEquivalent: "")
-        let icon = NSWorkspace.shared.icon(for: .folder)
-        icon.size = NSSize(width: 16, height: 16)
-        current.image = icon
+        let current = menu.addItem(withTitle: folder?.path ?? "Not chosen yet", action: nil, keyEquivalent: "")
+        if folder != nil {
+            let icon = NSWorkspace.shared.icon(for: .folder)
+            icon.size = NSSize(width: 16, height: 16)
+            current.image = icon
+        }
         menu.addItem(.separator())
         menu.addItem(withTitle: "Choose Folder…", action: #selector(chooseFolder), keyEquivalent: "").target = self
-        if folder != DataFolder.standard {
-            menu.addItem(withTitle: "Use Documents/Snapper", action: #selector(useStandardFolder), keyEquivalent: "")
-                .target = self
-        }
         folderMenu.menu = menu
         folderMenu.select(current)
-        folderMenu.toolTip = folder.path
+        folderMenu.toolTip = folder?.path
     }
 
     @objc private func chooseFolder() {
         showFolder()  // puts the menu back on the current folder, in case the user cancels
         guard let window = view.window else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.directoryURL = DataFolder.url
+        let panel = DataFolder.makePanel()
+        panel.directoryURL = DataFolder.url ?? DataFolder.documents
         panel.prompt = "Choose"
         panel.message = "Choose where Snapper saves your captures."
         panel.beginSheetModal(for: window) { [weak self] response in
@@ -188,20 +242,20 @@ final class GeneralPage: NSViewController {
         }
     }
 
-    @objc private func useStandardFolder() { use(DataFolder.standard) }
-
     /// Captures already made stay where they are.
     func use(_ folder: URL) {
-        let isStandard = folder == DataFolder.standard  // made when it's needed, so it may not be there yet
-        if isStandard || FileManager.default.isWritableFile(atPath: folder.path) {
-            DataFolder.url = folder
-        } else {
+        do {
+            try DataFolder.use(folder)
+        } catch {
             showProblem("Snapper can't save to that folder.", "Choose one that you're allowed to change.")
         }
         showFolder()
     }
 
-    @objc private func open() { openFolder() }
+    @objc private func open() {
+        openFolder()
+        showFolder()  // it asks for a folder if there is none yet
+    }
 
     private func showProblem(_ title: String, _ detail: String) {
         guard let window = view.window else { return }
@@ -218,11 +272,12 @@ final class GeneralPage: NSViewController {
 @MainActor
 final class CreditsPage: NSViewController {
     override func loadView() {
-        let image = NSImageView(image: NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: nil)!)
-        image.symbolConfiguration = .init(pointSize: 40, weight: .regular)
+        let image = NSImageView(image: NSApp.applicationIconImage)
+        image.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        image.heightAnchor.constraint(equalToConstant: 72).isActive = true
         let name = NSTextField(labelWithString: "Snapper")
         name.font = .systemFont(ofSize: 18, weight: .semibold)
-        let copyright = NSTextField(labelWithString: "Copyright © 2027 Rainy Street Software")
+        let copyright = NSTextField(labelWithString: "Copyright © 2027 Rainey Street Software")
         copyright.isSelectable = true
         let stack = NSStackView(views: [image, name, copyright])
         stack.orientation = .vertical

@@ -1,15 +1,15 @@
 import AppKit
 import ServiceManagement
 
-/// The folder that captures are saved to. The App Store's sandbox only lets Snapper into folders that the user has
-/// picked, and a bookmark is what keeps that permission from one launch to the next.
+/// The folder that captures are saved to: Documents/Snapper, unless the user picks another. The App Store's sandbox only
+/// lets Snapper into folders that the user has picked, so even that one takes a click the first time, and a bookmark is what keeps that permission from one launch to the next.
 @MainActor
 enum DataFolder {
     static var defaults = UserDefaults.standard
     private static let key = "dataFolderBookmark"
     private static var opened: URL?
 
-    /// Nil until the user has chosen one, or if it's gone.
+    /// Nil until the user has allowed one, or if it's gone.
     static var url: URL? {
         if let opened, isUsable(opened) { return opened }
         opened = nil
@@ -44,6 +44,8 @@ enum DataFolder {
         return URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent("Documents", isDirectory: true)
     }
 
+    static var standard: URL { documents.appendingPathComponent("Snapper", isDirectory: true) }
+
     static func makePanel() -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -52,12 +54,14 @@ enum DataFolder {
         return panel
     }
 
-    /// Asks where to make the Snapper folder. Nil if the user cancels.
+    /// Asks for leave to use Documents/Snapper, which one click gives; the user can also pick another place for the Snapper
+    /// folder. Nil if they cancel.
     static func askForFirst() -> URL? {
         let panel = makePanel()
         panel.directoryURL = documents
         panel.prompt = "Save Here"
-        panel.message = "Where should Snapper keep your captures? It makes a folder named Snapper in the one you choose."
+        panel.message = "Snapper keeps your captures in Documents/Snapper. Click Save Here to allow that, or choose another place for the "
+            + "Snapper folder."
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let place = panel.url else { return nil }
         do {
@@ -213,19 +217,21 @@ final class GeneralPage: NSViewController {
     // MARK: Folder
 
     private func showFolder() {
-        let folder = DataFolder.url
+        let folder = DataFolder.url ?? DataFolder.standard  // which the first capture asks for
         let menu = NSMenu()
-        let current = menu.addItem(withTitle: folder?.path ?? "Not chosen yet", action: nil, keyEquivalent: "")
-        if folder != nil {
-            let icon = NSWorkspace.shared.icon(for: .folder)
-            icon.size = NSSize(width: 16, height: 16)
-            current.image = icon
-        }
+        let current = menu.addItem(withTitle: folder.path, action: nil, keyEquivalent: "")
+        let icon = NSWorkspace.shared.icon(for: .folder)
+        icon.size = NSSize(width: 16, height: 16)
+        current.image = icon
         menu.addItem(.separator())
         menu.addItem(withTitle: "Choose Folder…", action: #selector(chooseFolder), keyEquivalent: "").target = self
+        if folder.path != DataFolder.standard.path {
+            menu.addItem(withTitle: "Use Documents/Snapper…", action: #selector(useStandardFolder), keyEquivalent: "")
+                .target = self
+        }
         folderMenu.menu = menu
         folderMenu.select(current)
-        folderMenu.toolTip = folder?.path
+        folderMenu.toolTip = folder.path
     }
 
     @objc private func chooseFolder() {
@@ -240,6 +246,11 @@ final class GeneralPage: NSViewController {
             panel.orderOut(nil)
             self?.use(url)
         }
+    }
+
+    @objc private func useStandardFolder() {
+        _ = DataFolder.askForFirst()
+        showFolder()
     }
 
     /// Captures already made stay where they are.

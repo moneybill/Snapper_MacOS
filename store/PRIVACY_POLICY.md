@@ -1,6 +1,6 @@
 # Snapper: Screen Capture privacy policy
 
-Effective date: [the date this is published]
+Effective date: December 27, 2026
 
 Snapper: Screen Capture ("Snapper") is made by Rainey Street Software. This policy says what Snapper does with your information.
 

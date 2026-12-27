@@ -104,7 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard isReadyToCapture() else { return }
         isCapturing = true
         Task {
-            if let area = await AreaSelector().select() {
+            if let area = await AreaSelector(isVideo: false).select() {
                 // Time for the dimming to go.
                 try? await Task.sleep(for: .milliseconds(150))
                 await capture(area)
@@ -164,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard isReadyToCapture() else { return }
         isCapturing = true
         Task {
-            if let picked = await AreaSelector().select() { await record(picked, isWholeScreen: false) }
+            if let picked = await AreaSelector(isVideo: true).select() { await record(picked, isWholeScreen: false) }
             isCapturing = false
         }
     }

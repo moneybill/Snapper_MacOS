@@ -262,6 +262,7 @@ struct Screenshots {
         saveDesktop("1-menu", "Capture from your menu bar", "Pictures and video, always a click away") { drawMenu() }
 
         let selection = SelectionView(frame: NSRect(origin: .zero, size: desktopSize))
+        selection.scale = 2
         let chart = NSRect(x: pageOrigin.x + 28, y: pageOrigin.y + 20, width: 804, height: 280)
         selection.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: chart.minX, y: chart.maxY), in: selection))
         selection.mouseDragged(with: mouse(.leftMouseDragged, NSPoint(x: chart.maxX, y: chart.minY), in: selection))

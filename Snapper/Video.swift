@@ -24,10 +24,19 @@ final class OverlayPanel: NSPanel {
 
 // MARK: - Taking a picture
 
+/// The size in pixels that a capture of an area comes out at.
+func pixelSize(of size: NSSize, scale: CGFloat, isVideo: Bool) -> (width: Int, height: Int) {
+    guard isVideo else { return (Int(size.width * scale), Int(size.height * scale)) }
+    // H.264, which plays everywhere, goes no larger than about 4096 x 2304, so bigger areas are scaled down. It also
+    // needs even sizes.
+    let scale = min(scale, 4096 / size.width, 2304 / size.height)
+    return (Int(size.width * scale) / 2 * 2, Int(size.height * scale) / 2 * 2)
+}
+
 /// What to capture of a screen and how, with the windows in `excluded` left out.
 @MainActor
 private func captureSetup(_ area: ScreenArea, excluding excluded: [NSWindow] = [],
-                          maxSize: NSSize? = nil) async throws -> (SCContentFilter, SCStreamConfiguration) {
+                          isVideo: Bool = false) async throws -> (SCContentFilter, SCStreamConfiguration) {
     let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
     let screen = area.screen
     let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
@@ -43,10 +52,7 @@ private func captureSetup(_ area: ScreenArea, excluding excluded: [NSWindow] = [
     // From the screen's top left corner, where AppKit counts from the bottom left.
     config.sourceRect = CGRect(x: rect.minX - screen.frame.minX, y: screen.frame.maxY - rect.maxY,
                                width: rect.width, height: rect.height)
-    var scale = CGFloat(filter.pointPixelScale)
-    if let maxSize { scale = min(scale, maxSize.width / rect.width, maxSize.height / rect.height) }
-    config.width = Int(rect.width * scale)
-    config.height = Int(rect.height * scale)
+    (config.width, config.height) = pixelSize(of: rect.size, scale: CGFloat(filter.pointPixelScale), isVideo: isVideo)
     config.scalesToFit = true
     config.captureResolution = .best
     return (filter, config)
@@ -77,13 +83,21 @@ struct ScreenArea {
 @MainActor
 final class AreaSelector {
     private(set) var panels: [OverlayPanel] = []
+    private let isVideo: Bool
     private var continuation: CheckedContinuation<ScreenArea?, Never>?
+
+    init(isVideo: Bool) { self.isVideo = isVideo }
 
     /// Nil if cancelled.
     func select() async -> ScreenArea? {
         let mouse = NSEvent.mouseLocation
         for screen in NSScreen.screens {
             let view = SelectionView(frame: NSRect(origin: .zero, size: screen.frame.size))
+            view.scale = screen.backingScaleFactor
+            view.isVideo = isVideo
+            if screen.frame.contains(mouse) {
+                view.pointer = NSPoint(x: mouse.x - screen.frame.minX, y: mouse.y - screen.frame.minY)
+            }
             view.onDone = { [weak self] rect in
                 self?.finish(rect.map {
                     ScreenArea(screen: screen, rect: $0.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY))
@@ -108,37 +122,118 @@ final class AreaSelector {
     }
 }
 
+/// The dimmed screen that an area is dragged out on, with lines through the pointer and, beside it, the size that the
+/// picture or video will have.
 @MainActor
 final class SelectionView: NSView {
     var onDone: (NSRect?) -> Void = { _ in }
+    /// The screen's pixels to a point, and what the area is for: both go into the size shown.
+    var scale: CGFloat = 1
+    var isVideo = false
+    /// Nil while the pointer is on another screen.
+    var pointer: NSPoint? { didSet { needsDisplay = true } }
     private var start: NSPoint?
-    private var selection = NSRect.zero
+    private(set) var selection = NSRect.zero
+
+    private static let highlight = NSColor(srgbRed: 1, green: 0.54, blue: 0.41, alpha: 1)
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
 
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.black.withAlphaComponent(0.3).setFill()
-        bounds.fill()
-        guard !selection.isEmpty else { return }
-        // Not wholly clear: a clear part of a window lets clicks through to what is under it.
-        NSColor.black.withAlphaComponent(0.01).setFill()
-        selection.fill(using: .copy)
-        NSColor.white.setStroke()
-        NSBezierPath(rect: selection.insetBy(dx: -0.5, dy: -0.5)).stroke()
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate,
+                                                              .activeAlways, .inVisibleRect], owner: self))
     }
 
+    override func cursorUpdate(with event: NSEvent) { NSCursor.crosshair.set() }
+
+    /// What the label beside the pointer says.
+    var labelText: String {
+        guard !selection.isEmpty else { return "Drag to select an area  ·  Esc to cancel" }
+        let size = pixelSize(of: selection.size, scale: scale, isVideo: isVideo)
+        return "\(size.width) × \(size.height)"
+    }
+
+    // MARK: Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.black.withAlphaComponent(0.45).setFill()
+        bounds.fill()
+        if !selection.isEmpty {
+            // Not wholly clear: a clear part of a window lets clicks through to what is under it.
+            NSColor.black.withAlphaComponent(0.01).setFill()
+            selection.fill(using: .copy)
+        }
+        if let pointer { drawGuides(through: pointer) }
+        if !selection.isEmpty { drawOutline() }
+        if let pointer { drawLabel(beside: pointer) }
+    }
+
+    /// Lines across the whole screen, which stop at the selection so that they don't cross what's being captured.
+    private func drawGuides(through point: NSPoint) {
+        NSGraphicsContext.saveGraphicsState()
+        if !selection.isEmpty {
+            let outside = NSBezierPath(rect: bounds)
+            outside.appendRect(selection)
+            outside.windingRule = .evenOdd
+            outside.addClip()
+        }
+        Self.highlight.withAlphaComponent(0.8).setFill()
+        NSRect(x: bounds.minX, y: point.y - 0.5, width: bounds.width, height: 1).fill(using: .sourceOver)
+        NSRect(x: point.x - 0.5, y: bounds.minY, width: 1, height: bounds.height).fill(using: .sourceOver)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    /// Bright dashes on black, just outside the area, to show on any background.
+    private func drawOutline() {
+        let outline = NSBezierPath(rect: selection.insetBy(dx: -1, dy: -1))
+        outline.lineWidth = 2
+        NSColor.black.setStroke()
+        outline.stroke()
+        outline.setLineDash([8, 5], count: 2, phase: 0)
+        Self.highlight.setStroke()
+        outline.stroke()
+    }
+
+    /// Below and to the right of the pointer, or on its other side near the screen's edges.
+    private func drawLabel(beside point: NSPoint) {
+        let text = NSAttributedString(string: labelText, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 15, weight: .semibold), .foregroundColor: NSColor.white])
+        let size = NSSize(width: text.size().width + 20, height: text.size().height + 10)
+        let gap: CGFloat = 14
+        var box = NSRect(x: point.x + gap, y: point.y - gap - size.height, width: size.width, height: size.height)
+        if box.maxX > bounds.maxX { box.origin.x = point.x - gap - size.width }
+        if box.minY < bounds.minY { box.origin.y = point.y + gap }
+        NSColor.black.withAlphaComponent(0.85).setFill()
+        NSBezierPath(roundedRect: box, xRadius: 7, yRadius: 7).fill()
+        text.draw(at: NSPoint(x: box.minX + 10, y: box.minY + 5))
+    }
+
+    // MARK: Mouse and keys
+
+    /// Where the pointer is, kept on this screen though a drag may go past its edge.
+    private func location(of event: NSEvent) -> NSPoint {
+        let point = convert(event.locationInWindow, from: nil)
+        return NSPoint(x: min(max(point.x, bounds.minX), bounds.maxX), y: min(max(point.y, bounds.minY), bounds.maxY))
+    }
+
+    override func mouseEntered(with event: NSEvent) { pointer = location(of: event) }
+    override func mouseMoved(with event: NSEvent) { pointer = location(of: event) }
+    override func mouseExited(with event: NSEvent) { if start == nil { pointer = nil } }
+
     override func mouseDown(with event: NSEvent) {
-        start = convert(event.locationInWindow, from: nil)
+        pointer = location(of: event)
+        start = pointer
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let start else { return }
-        let end = convert(event.locationInWindow, from: nil)
+        let end = location(of: event)
+        pointer = end
         selection = NSRect(x: min(start.x, end.x), y: min(start.y, end.y),
                            width: abs(end.x - start.x), height: abs(end.y - start.y)).integral.intersection(bounds)
-        needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -338,11 +433,8 @@ final class VideoRecording: NSObject {
     }
 
     private func makeStream() async throws -> SCStream {
-        // H.264, which plays everywhere, goes no larger than about 4096 x 2304, so bigger screens are scaled down.
         let (filter, config) = try await captureSetup(area, excluding: [bar, countdown, border].compactMap { $0 },
-                                                      maxSize: NSSize(width: 4096, height: 2304))
-        config.width = config.width / 2 * 2  // it needs even sizes
-        config.height = config.height / 2 * 2
+                                                      isVideo: true)
         config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         config.showsCursor = true
 

@@ -65,8 +65,8 @@ screenshot,recorder,record,annotate,snip,grab,area,draw,text,editor,mp4,png,menu
 | Primary category | Productivity |
 | Secondary category | Utilities |
 | Copyright | 2027 Rainey Street Software |
-| Support URL | https://www.raineystreetsoftware.com/snapper (to be made) |
-| Privacy policy URL | https://www.raineystreetsoftware.com/snapper/snapper-privacy-policy (to be made, from `PRIVACY_POLICY.md`) |
+| Support URL | https://moneybill.github.io/Snapper_MacOS/ (`docs/index.html`) |
+| Privacy policy URL | https://moneybill.github.io/Snapper_MacOS/privacy-policy.html (`docs/privacy-policy.html`, with the words of `PRIVACY_POLICY.md`) |
 | App Privacy | Data Not Collected |
 | Age rating | None of the listed content: 4+ |
 | Encryption | None beyond what's exempt (already declared in `Info.plist`) |

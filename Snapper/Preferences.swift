@@ -364,7 +364,7 @@ final class DonatePage: NSViewController {
 
 @MainActor
 final class CreditsPage: NSViewController {
-    static let privacyPolicy = URL(string: "https://www.raineystreetsoftware.com/snapper/snapper-privacy-policy")!
+    static let privacyPolicy = URL(string: "https://moneybill.github.io/Snapper_MacOS/privacy-policy.html")!
     let privacyButton = NSButton()
 
     override func loadView() {

@@ -2,9 +2,12 @@ import AppKit
 
 extension NSScreen {
     static var underMouse: NSScreen? {
-        let mouse = NSEvent.mouseLocation
-        return screens.first { $0.frame.contains(mouse) } ?? main
+        screens.first(where: \.hasMouse) ?? main
     }
+
+    /// The pointer at a screen's top edge is at the frame's maxY, which contains() counts as outside, or on the screen
+    /// above. NSMouseInRect counts it as inside, and the bottom edge as outside.
+    var hasMouse: Bool { NSMouseInRect(NSEvent.mouseLocation, frame, false) }
 }
 
 extension NSWindow {

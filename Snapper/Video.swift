@@ -95,7 +95,7 @@ final class AreaSelector {
             let view = SelectionView(frame: NSRect(origin: .zero, size: screen.frame.size))
             view.scale = screen.backingScaleFactor
             view.isVideo = isVideo
-            if screen.frame.contains(mouse) {
+            if screen.hasMouse {
                 view.pointer = NSPoint(x: mouse.x - screen.frame.minX, y: mouse.y - screen.frame.minY)
             }
             view.onDone = { [weak self] rect in
@@ -109,7 +109,7 @@ final class AreaSelector {
             panel.orderFrontRegardless()
             panel.makeFirstResponder(view)
             panels.append(panel)
-            if screen.frame.contains(mouse) { panel.makeKey() }
+            if screen.hasMouse { panel.makeKey() }
         }
         return await withCheckedContinuation { continuation = $0 }
     }
@@ -481,14 +481,15 @@ final class PlayerController: NSWindowController, NSWindowDelegate {
         let area = NSScreen.underMouse?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         let scale = min(1, area.width * 0.8 / videoSize.width, area.height * 0.8 / videoSize.height)
         let size = NSSize(width: max(videoSize.width * scale, 480), height: max(videoSize.height * scale, 270))
-        let window = NSWindow(contentRect: NSRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2,
-                                                  width: size.width, height: size.height),
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.title = file.deletingPathExtension().lastPathComponent
         window.contentMinSize = NSSize(width: 320, height: 180)
+        // Not in contentRect, which counts from the main screen whichever screen it lies on.
+        window.setFrameOrigin(NSPoint(x: area.midX - window.frame.width / 2, y: area.midY - window.frame.height / 2))
         super.init(window: window)
         window.delegate = self
         let view = AVPlayerView()

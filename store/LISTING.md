@@ -100,7 +100,7 @@ A tip to say thanks. It unlocks nothing.
 ## Review notes (4000)
 
 ```
-Snapper is a menu bar app. It has no Dock icon and no window at launch: look for its icon, a camera in a viewfinder, at the right of the menu bar. No account is needed.
+Snapper is a menu bar app. It has no window at launch, and a Dock icon only while a capture is open: look for its icon, a camera in a viewfinder, at the right of the menu bar. No account is needed.
 
 To try it:
 1. Click the icon and choose Capture Screen. macOS asks for permission to record the screen. Turn Snapper on in System Settings > Privacy & Security > Screen & System Audio Recording, then quit Snapper and open it again.

@@ -13,6 +13,7 @@ final class OverlayPanel: NSPanel {
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
+        canHide = false  // an area can be chosen while Snapper's own windows are hidden
         isOpaque = false
         backgroundColor = .clear
         level = .statusBar

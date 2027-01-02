@@ -6,12 +6,14 @@ import AVFoundation
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private var isCapturing = false
-    private var viewers: [ViewerController] = []
-    private var players: [PlayerController] = []
+    private var viewers: [ViewerController] = [] { didSet { updateDockIcon() } }
+    private var players: [PlayerController] = [] { didSet { updateDockIcon() } }
     private var recording: VideoRecording?
     private var isQuitting = false
+    private var dockIconChanged = ContinuousClock.now
 
     private lazy var preferences = PreferencesController(openFolder: { [weak self] in self?.openFolder() })
+    private var isPreferencesOpen = false { didSet { updateDockIcon() } }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         TipJar.finishLateTips()
@@ -29,31 +31,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         add("Preferences…", #selector(openPreferences), to: menu)
         add("Quit Snapper", #selector(quit), to: menu)
         statusItem.menu = menu
-        NSApp.mainMenu = makeShortcutMenu()
+        NSApp.mainMenu = makeMainMenu()
     }
 
-    /// Never seen, as Snapper has no menu bar of its own, but it gives the viewer its keyboard shortcuts.
-    private func makeShortcutMenu() -> NSMenu {
-        let items: [(String, Selector, String)] = [
+    /// While a capture or Preferences is open, Snapper is in the Dock and the app switcher, so that there's a way back
+    /// to it.
+    private func updateDockIcon() {
+        let isNeeded = !viewers.isEmpty || !players.isEmpty || isPreferencesOpen
+        let policy: NSApplication.ActivationPolicy = isNeeded ? .regular : .accessory
+        guard NSApp.activationPolicy() != policy else { return }
+        NSApp.setActivationPolicy(policy)
+        dockIconChanged = .now
+    }
+
+    /// Brings a window just opened to the front. Soon after Snapper gets its Dock icon macOS would leave the last app's
+    /// menus showing, so this waits for that first.
+    private func present(_ window: NSWindow?) async {
+        try? await Task.sleep(until: dockIconChanged + .milliseconds(150))
+        window?.bringToFront()
+    }
+
+    @objc private func preferencesClosed() {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: preferences.window)
+        isPreferencesOpen = false
+    }
+
+    /// Seen only while Snapper is in the Dock, but its keyboard shortcuts always work.
+    private func makeMainMenu() -> NSMenu {
+        let main = NSMenu()
+        @discardableResult
+        func add(_ title: String, _ items: [(String, Selector, String)?]) -> NSMenu {
+            let menu = NSMenu(title: title)
+            for item in items {
+                if let (title, action, key) = item {
+                    menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+                } else {
+                    menu.addItem(.separator())
+                }
+            }
+            main.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = menu
+            return menu
+        }
+        add("Snapper", [
             ("Preferences…", #selector(openPreferences), ","),
+            nil,
+            ("Hide Snapper", #selector(NSApplication.hide), "h"),
+            nil,
+            ("Quit Snapper", #selector(quit), "q"),
+        ])
+        add("File", [
             ("Save Copy", #selector(ViewerController.saveDrawing), "s"),
+            ("Open Snapper Folder", #selector(openFolder), ""),
+            nil,
             ("Close", #selector(NSWindow.performClose), "w"),
+        ])
+        add("Edit", [
             ("Undo", Selector(("undo:")), "z"),
             ("Redo", Selector(("redo:")), "Z"),
+            nil,
             ("Cut", #selector(NSText.cut), "x"),
             ("Copy", #selector(NSText.copy(_:)), "c"),
             ("Paste", #selector(NSText.paste), "v"),
             ("Select All", #selector(NSText.selectAll), "a"),
+        ])
+        let view = add("View", [
             ("Zoom In", #selector(ViewerController.zoomIn), "+"),
-            ("Zoom In", #selector(ViewerController.zoomIn), "="),
             ("Zoom Out", #selector(ViewerController.zoomOut), "-"),
             ("Actual Size", #selector(ViewerController.zoomActualSize), "0"),
             ("Zoom to Fit", #selector(ViewerController.zoomToFit), "9"),
-        ]
-        let menu = NSMenu()
-        for (title, action, key) in items { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
-        let main = NSMenu()
-        main.addItem(withTitle: "Viewer", action: nil, keyEquivalent: "").submenu = menu
+        ])
+        // Command and the + key without Shift.
+        let zoomIn = view.addItem(withTitle: "Zoom In", action: #selector(ViewerController.zoomIn), keyEquivalent: "=")
+        zoomIn.isHidden = true
+        zoomIn.allowsKeyEquivalentWhenHidden = true
+        // macOS lists the open captures in this one.
+        NSApp.windowsMenu = add("Window", [
+            ("Minimize", #selector(NSWindow.performMiniaturize), "m"),
+            ("Bring All to Front", #selector(NSApplication.arrangeInFront), ""),
+        ])
         return main
     }
 
@@ -66,14 +121,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return .terminateLater
     }
 
-    private func showViewer(for file: URL) {
+    private func showViewer(for file: URL) async {
         guard let viewer = ViewerController(file: file) else {
             showError("Snapper couldn't open the capture.", "It was saved as \(file.path).")
             return
         }
         viewer.onClose = { [weak self, weak viewer] in self?.viewers.removeAll { $0 === viewer } }
         viewers.append(viewer)
-        viewer.window?.bringToFront()
+        await present(viewer.window)
     }
 
     private func add(_ title: String, _ action: Selector, to menu: NSMenu) {
@@ -118,7 +173,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         NSWorkspace.shared.open(folder)
     }
 
-    @objc private func openPreferences() { preferences.window?.bringToFront() }
+    @objc private func openPreferences() {
+        if !isPreferencesOpen {
+            NotificationCenter.default.addObserver(self, selector: #selector(preferencesClosed),
+                                                   name: NSWindow.willCloseNotification, object: preferences.window)
+            isPreferencesOpen = true
+        }
+        Task { await present(preferences.window) }
+    }
 
     @objc private func quit() {
         NSApp.terminate(nil)
@@ -141,7 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         do {
             let file = try newFileURL("png")
             try await takeScreenshot(of: area).write(to: file)
-            showViewer(for: file)
+            await showViewer(for: file)
         } catch {
             showError("Snapper couldn't save the capture.", error.localizedDescription)
         }
@@ -199,7 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let player = PlayerController(file: file, videoSize: size)
         player.onClose = { [weak self, weak player] in self?.players.removeAll { $0 === player } }
         players.append(player)
-        player.window?.bringToFront()
+        await present(player.window)
     }
 
     // MARK: - Files
